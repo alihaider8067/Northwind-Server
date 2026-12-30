@@ -9,7 +9,7 @@ GRANT INSERT (product_id, product_name, supplier_id, category_id, quantity_per_u
 GRANT UPDATE (product_name, supplier_id, category_id, quantity_per_unit, unit_price,
   units_in_stock, units_on_order, reorder_level, discontinued)
   ON TABLE products TO mcp_app;
-GRANT INSERT (category_name, description) ON TABLE categories TO mcp_app;
+GRANT INSERT (category_id, category_name, description) ON TABLE categories TO mcp_app;
 GRANT UPDATE (category_name, description) ON TABLE categories TO mcp_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE northwind_embeddings TO mcp_app;
 GRANT USAGE, SELECT ON SEQUENCE northwind_embeddings_id_seq TO mcp_app;

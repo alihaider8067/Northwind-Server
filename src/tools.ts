@@ -202,11 +202,15 @@ server.tool("create_category", "Create a Northwind product category. Confirm wit
     const db = await pool.connect();
     try {
       await db.query("BEGIN");
+      await db.query("SELECT pg_advisory_xact_lock(4)");
+      const { category_id } = (await db.query(
+        "SELECT COALESCE(MAX(category_id), 0) + 1 AS category_id FROM categories",
+      )).rows[0];
       const rows = (await db.query(
-        `INSERT INTO categories (category_name, description)
-         VALUES ($1, $2)
+        `INSERT INTO categories (category_id, category_name, description)
+         VALUES ($1, $2, $3)
          RETURNING category_id, category_name, description`,
-        [category_name, description ?? null],
+        [category_id, category_name, description ?? null],
       )).rows;
       const indexed_products = await syncProductEmbeddings(db, { categoryIds: [rows[0].category_id] });
       await db.query("COMMIT");
