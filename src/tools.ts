@@ -15,15 +15,17 @@ export function createServer() {
 const server = new McpServer(
   { name: "northwind", version: "1.0.0" },
   { instructions:
-      "For EVERY user message, including weather, news or code, call check_question first. " +
-      "Follow its result exactly. Never answer from your own knowledge. " +
+      "Before answering or calling ANY other tool for EVERY user message, call check_question. " +
+      "If it returns BLOCKED or CHECK FAILED, stop: do not call SQL, semantic_search, web search, " +
+      "or any other tool, and reply only with its refusal/failure message. " +
+      "If it returns ALLOWED, answer only from Northwind tools, never from general knowledge or web search. " +
       "Use SQL tools for exact database facts and semantic_search for descriptive product matching. " +
       "Use the product and category write tools for catalog changes; they update semantic embeddings automatically." }
 );
 
 server.tool(
   "check_question",
-  "MUST be called first for every user message, even if unrelated to the database. It must only return BLOCKED for genuinely unrelated questions; if a Northwind table or column is mentioned and the record is absent, answer from the database that it does not exist.",
+  "MUST be called before answering or calling any other tool. Only requests to read or change Northwind business records are allowed. General questions about RAG, embeddings, MCP, this server, weather, or other topics must be BLOCKED. After BLOCKED or CHECK FAILED, do not use any other tool and reply only with the refusal/failure message.",
   {
     question: z.string().describe("The user's current message"),
     history: z.array(z.string()).default([]).describe("Up to 3 earlier user messages"),
