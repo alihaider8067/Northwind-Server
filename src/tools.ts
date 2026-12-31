@@ -15,10 +15,13 @@ export function createServer() {
 const server = new McpServer(
   { name: "northwind", version: "1.0.0" },
   { instructions:
-      "Before answering or calling ANY other tool for EVERY user message, call check_question. " +
+      "Before answering or calling ANY other tool for EVERY user message, call check_question and wait for its result. " +
+      "Never answer from general knowledge or call another tool before it returns ALLOWED. " +
       "If it returns BLOCKED or CHECK FAILED, stop: do not call SQL, semantic_search, web search, " +
       "or any other tool, and reply only with its refusal/failure message. " +
       "If it returns ALLOWED, answer only from Northwind tools, never from general knowledge or web search. " +
+      "Technology, AI, computers, software, programming, science, engineering, and industry questions are always out of scope, " +
+      "even when they ask about current trends or are mixed with a database question. " +
       "Use SQL tools for exact database facts and semantic_search for descriptive product matching. " +
       "Use the product and category write tools for catalog changes; they update semantic embeddings automatically. " +
       "Customer updates are limited to address and phone; supplier, territory, and US state records can be added or updated." }
@@ -26,7 +29,7 @@ const server = new McpServer(
 
 server.tool(
   "check_question",
-  "MUST be called before answering or calling any other tool. Only requests to read or change Northwind business records are allowed. General questions about RAG, embeddings, MCP, this server, weather, or other topics must be BLOCKED. After BLOCKED or CHECK FAILED, do not use any other tool and reply only with the refusal/failure message.",
+  "MANDATORY FIRST ACTION for EVERY user message: call this tool and wait for the result before answering or calling any other tool. Only requests to read or change Northwind business records are allowed. Technology, AI, computers, software, programming, science, engineering, industry trends, RAG, embeddings, MCP, this server, weather, and all other non-database topics must be BLOCKED, including mixed requests. After BLOCKED or CHECK FAILED, do not use any other tool and reply only with its refusal/failure message. If this tool has not been called for the current message, do not answer.",
   {
     question: z.string().describe("The user's current message"),
     history: z.array(z.string()).default([]).describe("Up to 3 earlier user messages"),
