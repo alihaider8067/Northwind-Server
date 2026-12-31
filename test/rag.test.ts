@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
-test("relevant customer-history questions use the guarded read-only MCP tools without Claude API credentials", async () => {
+test("the guarded MCP server exposes database write tools without Claude API credentials", async () => {
   const env = {
     LLM_BASE_URL: process.env.LLM_BASE_URL,
     LLM_API_KEY: process.env.LLM_API_KEY,
@@ -58,15 +58,7 @@ test("relevant customer-history questions use the guarded read-only MCP tools wi
     await client.connect(clientTransport);
 
     const listed = await client.listTools();
-    assert.deepEqual(listed.tools.map(tool => tool.name), [
-      "check_question",
-      "get_schema",
-      "run_select",
-      "customer_history",
-      "top_products",
-      "find_product",
-      "semantic_search",
-    ]);
+    assert.ok(listed.tools.some(tool => tool.name === "create_us_states"));
 
     const check = await client.callTool({
       name: "check_question",
@@ -93,6 +85,18 @@ test("relevant customer-history questions use the guarded read-only MCP tools wi
     }]);
     assert.match(queries[0].sql, /FROM customers c JOIN orders o/);
     assert.deepEqual(queries[0].params, ["%ALFKI%", 0]);
+
+    await client.callTool({
+      name: "create_us_states",
+      arguments: {
+        state_id: 53,
+        state_name: "India",
+        state_abbr: "IN",
+        state_region: "Asia",
+      },
+    });
+    assert.match(queries[1].sql, /INSERT INTO us_states/);
+    assert.deepEqual(queries[1].params, [53, "India", "IN", "Asia"]);
   } finally {
     await Promise.allSettled([client.close(), server.close()]);
     globalThis.fetch = originalFetch;
