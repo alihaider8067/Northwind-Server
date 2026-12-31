@@ -31,18 +31,67 @@ function open(type: string, token: string): any {
 
 const esc = (s: string) => s.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const page = (request: string, target: string, error = "") => `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Northwind Login</title>
-<body style="font-family:sans-serif;max-width:320px;margin:10vh auto;padding:0 16px">
-<h2>Northwind Login</h2>
-<p>After login you will be sent back to <b>${esc(target)}</b>. If this is not your AI client, do not log in.</p>
-<p style="color:#c00">${esc(error)}</p>
-<form method="post" action="/login">
-<input type="hidden" name="request" value="${esc(request)}">
-<p><input name="username" placeholder="Username" required></p>
-<p><input name="password" type="password" placeholder="Password" required></p>
-<button>Login</button>
-</form>`;
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    font-family: sans-serif;
+    background: #f3f4f6;
+    color: #111827;
+  }
+  .card {
+    width: 100%;
+    max-width: 360px;
+    padding: 28px;
+    background: #fff;
+    border-radius: 12px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.1);
+  }
+  h2 { margin: 0 0 12px; text-align: center; }
+  .note { font-size: 14px; line-height: 1.5; color: #4b5563; overflow-wrap: anywhere; }
+  .error { color: #c00; font-size: 14px; text-align: center; }
+  label { display: block; margin: 14px 0 6px; font-size: 14px; font-weight: 600; }
+  input, button { width: 100%; padding: 10px 12px; font-size: 16px; border-radius: 8px; }
+  input { border: 1px solid #d1d5db; }
+  button {
+    margin-top: 20px;
+    border: 0;
+    background: #2563eb;
+    color: #fff;
+    cursor: pointer;
+  }
+  button:hover { background: #1d4ed8; }
+</style>
+</head>
+<body>
+  <main class="card">
+    <h2>Northwind Login</h2>
+    <p class="note">After login you will be sent back to <b>${esc(target)}</b>. If this is not your AI client, do not log in.</p>
+    ${error ? `<p class="error" role="alert">${esc(error)}</p>` : ""}
+    <form method="post" action="/login">
+      <input type="hidden" name="request" value="${esc(request)}">
+
+      <label for="username">Username</label>
+      <input id="username" name="username" autocomplete="username" required autofocus>
+
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+
+      <button type="submit">Login</button>
+    </form>
+  </main>
+</body>
+</html>`;
 const targetOf = (uri: string) => { const u = new URL(uri); return u.host || u.protocol; };
 
 const used = new Set<string>(); // each authorization code can be used only once
