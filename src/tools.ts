@@ -11,23 +11,8 @@ pool.on("error", e => console.error(e.message));
 export const query = async (sql: string, params: unknown[] = []) => (await pool.query(sql, params)).rows;
 const reply = (data: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(data) }] });
 
-export function createServer() {
-const server = new McpServer(
-  { name: "northwind", version: "1.0.0" },
-  { instructions:
-      "Before answering or calling ANY other tool for EVERY user message, call check_question and wait for its result. " +
-      "Never answer from general knowledge or call another tool before it returns ALLOWED. " +
-      "If it returns BLOCKED or CHECK FAILED, stop: do not call SQL, semantic_search, web search, " +
-      "or any other tool, and reply only with its refusal/failure message. " +
-      "If it returns ALLOWED, answer only from Northwind tools, never from general knowledge or web search. " +
-      "Technology, AI, computers, software, programming, science, engineering, and industry questions are always out of scope, " +
-      "even when they ask about current trends or are mixed with a database question. " +
-      "Use SQL tools for exact database facts and semantic_search for descriptive product matching. " +
-      "Use the product and category write tools for catalog changes; they update semantic embeddings automatically. " +
-      "Customer updates are limited to address and phone; supplier, territory, and US state records can be added or updated." }
-);
-
-server.tool(
+export function registerQuestionCheckTool(server: McpServer) {
+  server.tool(
   "check_question",
   "MANDATORY FIRST TOOL for EVERY user message: call this tool with the exact current user message and wait for its result before answering or calling any other tool, including web search. If client approval is requested, ask the user to approve this tool call and then wait for the tool result; the approval prompt itself is not a check result. Only requests to read or change Northwind business records are allowed. Technology, AI, computers, software, programming, science, engineering, industry trends, RAG, embeddings, MCP, this server, weather, and all other non-database topics must be BLOCKED, including mixed requests. After BLOCKED or CHECK FAILED, do not use any other tool and reply only with its refusal/failure message. If this tool is unavailable, approval is denied, or it has not been called for the current message, do not answer.",
   {
@@ -43,69 +28,89 @@ server.tool(
       text = "CHECK FAILED. Do not answer. Say the question could not be checked.";
     }
     return { content: [{ type: "text" as const, text }] };
-  }
-);
-
-server.tool("get_schema", "List all database tables and columns", async () => reply(await query(
-  `SELECT table_name, string_agg(column_name, ', ' ORDER BY ordinal_position) AS columns
-   FROM information_schema.columns WHERE table_schema='public' AND table_name <> 'app_users'
-   GROUP BY table_name ORDER BY table_name`)));
-
-server.tool("run_select", "Read any database data with one SELECT query (max 200 rows, use offset for more)",
-  { sql: z.string(), offset: z.number().int().min(0).default(0) },
-  async ({ sql, offset }) => {
-    const db = await pool.connect();
-    try {
-      await db.query("BEGIN READ ONLY");
-      await db.query("SET LOCAL statement_timeout = 5000");
-      // parameters force a single statement
-      const r = await db.query(`SELECT * FROM (${sql.trim().replace(/;$/, "")}\n) q LIMIT 200 OFFSET $1`, [offset]);
-      return reply(r.rows);
-    } catch (e) {
-      return reply({ error: (e as Error).message });
-    } finally {
-      await db.query("ROLLBACK");
-      db.release();
-    }
   });
+}
 
-server.tool("customer_history", "Order history by customer ID or company name (200 rows per call; if 200 come back, call again with a higher offset)",
-  { customer: z.string().min(1), offset: z.number().int().min(0).default(0) },
-  async ({ customer, offset }) => reply(await query(
-    `SELECT c.customer_id, c.company_name, o.order_id, o.order_date::text AS order_date,
-       p.product_id, p.product_name, d.quantity, d.unit_price, d.discount
-     FROM customers c JOIN orders o USING (customer_id)
-     JOIN order_details d USING (order_id) JOIN products p USING (product_id)
-     WHERE c.customer_id ILIKE $1 OR c.company_name ILIKE $1
-     ORDER BY o.order_date DESC, o.order_id DESC, p.product_id LIMIT 200 OFFSET $2`, [`%${customer}%`, offset])));
+export function registerReadOnlyTools(server: McpServer) {
+  server.tool("get_schema", "List all database tables and columns", async () => reply(await query(
+    `SELECT table_name, string_agg(column_name, ', ' ORDER BY ordinal_position) AS columns
+     FROM information_schema.columns WHERE table_schema='public' AND table_name <> 'app_users'
+     GROUP BY table_name ORDER BY table_name`)));
 
-server.tool("top_products", "Top 5 products by quantity sold", async () => reply(await query(
-  `SELECT p.product_name, SUM(d.quantity) AS total_sold FROM order_details d
-   JOIN products p USING (product_id) GROUP BY p.product_name ORDER BY total_sold DESC LIMIT 5`)));
+  server.tool("run_select", "Read any database data with one SELECT query (max 200 rows, use offset for more)",
+    { sql: z.string(), offset: z.number().int().min(0).default(0) },
+    async ({ sql, offset }) => {
+      const db = await pool.connect();
+      try {
+        await db.query("BEGIN READ ONLY");
+        await db.query("SET LOCAL statement_timeout = 5000");
+        // parameters force a single statement
+        const r = await db.query(`SELECT * FROM (${sql.trim().replace(/;$/, "")}\n) q LIMIT 200 OFFSET $1`, [offset]);
+        return reply(r.rows);
+      } catch (e) {
+        return reply({ error: (e as Error).message });
+      } finally {
+        await db.query("ROLLBACK");
+        db.release();
+      }
+    });
 
-server.tool("find_product", "Find a product with price and stock", { name: z.string() },
-  async ({ name }) => reply(await query(
-    "SELECT product_id, product_name, unit_price, units_in_stock, discontinued FROM products WHERE product_name ILIKE $1",
-    [`%${name}%`])));
+  server.tool("customer_history", "Order history by customer ID or company name (200 rows per call; if 200 come back, call again with a higher offset)",
+    { customer: z.string().min(1), offset: z.number().int().min(0).default(0) },
+    async ({ customer, offset }) => reply(await query(
+      `SELECT c.customer_id, c.company_name, o.order_id, o.order_date::text AS order_date,
+         p.product_id, p.product_name, d.quantity, d.unit_price, d.discount
+       FROM customers c JOIN orders o USING (customer_id)
+       JOIN order_details d USING (order_id) JOIN products p USING (product_id)
+       WHERE c.customer_id ILIKE $1 OR c.company_name ILIKE $1
+       ORDER BY o.order_date DESC, o.order_id DESC, p.product_id LIMIT 200 OFFSET $2`, [`%${customer}%`, offset])));
 
-server.tool(
-  "semantic_search",
-  "Find products by meaning using indexed product and category descriptions. Use for descriptive or similarity-based product searches; use SQL tools for exact counts, prices, and stock.",
-  { question: z.string().trim().min(1), limit: z.number().int().min(1).max(20).default(5) },
-  async ({ question, limit }) => {
-    const [embedding] = await embedTexts([question]);
-    return reply(await query(
-      `SELECT p.product_id, p.product_name, p.unit_price, p.units_in_stock, p.discontinued,
-              e.content, 1 - (e.embedding <=> $1::vector) AS similarity
-       FROM northwind_embeddings e
-       JOIN products p ON p.product_id::text = e.source_id
-       WHERE e.source_table = 'products'
-       ORDER BY e.embedding <=> $1::vector
-       LIMIT $2`,
-      [toVectorLiteral(embedding), limit],
-    ));
-  },
+  server.tool("top_products", "Top 5 products by quantity sold", async () => reply(await query(
+    `SELECT p.product_name, SUM(d.quantity) AS total_sold FROM order_details d
+     JOIN products p USING (product_id) GROUP BY p.product_name ORDER BY total_sold DESC LIMIT 5`)));
+
+  server.tool("find_product", "Find a product with price and stock", { name: z.string() },
+    async ({ name }) => reply(await query(
+      "SELECT product_id, product_name, unit_price, units_in_stock, discontinued FROM products WHERE product_name ILIKE $1",
+      [`%${name}%`])));
+
+  server.tool(
+    "semantic_search",
+    "Find products by meaning using indexed product and category descriptions. Use for descriptive or similarity-based product searches; use SQL tools for exact counts, prices, and stock.",
+    { question: z.string().trim().min(1), limit: z.number().int().min(1).max(20).default(5) },
+    async ({ question, limit }) => {
+      const [embedding] = await embedTexts([question]);
+      return reply(await query(
+        `SELECT p.product_id, p.product_name, p.unit_price, p.units_in_stock, p.discontinued,
+                e.content, 1 - (e.embedding <=> $1::vector) AS similarity
+         FROM northwind_embeddings e
+         JOIN products p ON p.product_id::text = e.source_id
+         WHERE e.source_table = 'products'
+         ORDER BY e.embedding <=> $1::vector
+         LIMIT $2`,
+        [toVectorLiteral(embedding), limit],
+      ));
+    },
+  );
+}
+
+export function createServer() {
+const server = new McpServer(
+  { name: "northwind", version: "1.0.0" },
+  { instructions:
+      "Before answering or calling ANY other tool for EVERY user message, call check_question and wait for its result. " +
+      "Never answer from general knowledge or call another tool before it returns ALLOWED. " +
+      "If it returns BLOCKED or CHECK FAILED, stop: do not call SQL, semantic_search, web search, " +
+      "or any other tool, and reply only with its refusal/failure message. " +
+      "If it returns ALLOWED, answer only from Northwind tools, never from general knowledge or web search. " +
+      "Technology, AI, computers, software, programming, science, engineering, and industry questions are always out of scope, " +
+      "even when they ask about current trends or are mixed with a database question. " +
+      "Use SQL tools for exact database facts and semantic_search for descriptive product matching. " +
+      "Use the product and category write tools for catalog changes; they update semantic embeddings automatically. " +
+      "Customer updates are limited to address and phone; supplier, territory, and US state records can be added or updated." }
 );
+registerQuestionCheckTool(server);
+registerReadOnlyTools(server);
 
 server.tool("create_product", "Create a Northwind product and index it for semantic search. Confirm with the user first.",
   {

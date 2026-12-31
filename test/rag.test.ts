@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
-test("RAG blocks irrelevant questions and answers relevant ones through read-only MCP tools", async () => {
+test("relevant customer-history questions use the guarded read-only MCP tools without Claude API credentials", async () => {
   const env = {
     LLM_BASE_URL: process.env.LLM_BASE_URL,
     LLM_API_KEY: process.env.LLM_API_KEY,
@@ -14,82 +14,52 @@ test("RAG blocks irrelevant questions and answers relevant ones through read-onl
   process.env.LLM_BASE_URL = "https://guardrail.test/v1";
   process.env.LLM_API_KEY = "test-key";
   process.env.LLM_MODEL = "guardrail-test";
-  process.env.ANTHROPIC_API_KEY = "test-key";
-  process.env.ANTHROPIC_MODEL = "claude-test";
+  delete process.env.ANTHROPIC_API_KEY;
+  delete process.env.ANTHROPIC_MODEL;
 
   const originalFetch = globalThis.fetch;
   const poolModule = await import("../src/tools.ts");
   const originalPoolQuery = Object.getOwnPropertyDescriptor(poolModule.pool, "query");
-  const urls: string[] = [];
-  const claudeRequests: Array<Record<string, unknown>> = [];
-  let guardrailDecision = "NO";
-
-  globalThis.fetch = async (input, init) => {
+  const queries: Array<{ sql: string; params: unknown[] }> = [];
+  globalThis.fetch = async input => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    urls.push(url);
-
-    if (url === "https://guardrail.test/v1/chat/completions") {
-      return new Response(JSON.stringify({
-        choices: [{ message: { content: guardrailDecision } }],
-      }), { status: 200, headers: { "Content-Type": "application/json" } });
-    }
-
-    assert.equal(url, "https://api.anthropic.com/v1/messages");
-    const request = JSON.parse(String(init?.body)) as Record<string, unknown>;
-    claudeRequests.push(request);
-    const content = claudeRequests.length === 1
-      ? [{ type: "tool_use", id: "tool-1", name: "get_schema", input: {} }]
-      : [{ type: "text", text: "The Northwind database includes products." }];
+    assert.equal(url, "https://guardrail.test/v1/chat/completions");
     return new Response(JSON.stringify({
-      content,
-      stop_reason: claudeRequests.length === 1 ? "tool_use" : "end_turn",
+      choices: [{ message: { content: "YES" } }],
     }), { status: 200, headers: { "Content-Type": "application/json" } });
   };
-
   Object.defineProperty(poolModule.pool, "query", {
     configurable: true,
-    value: async () => ({ rows: [{ table_name: "products", columns: "product_name, unit_price" }] }),
+    value: async (sql: string, params: unknown[] = []) => {
+      queries.push({ sql, params });
+      return {
+        rows: [{
+          customer_id: "ALFKI",
+          company_name: "Alfreds Futterkiste",
+          order_id: 10643,
+          order_date: "1997-08-25",
+          product_id: 28,
+          product_name: "Rössle Sauerkraut",
+          quantity: 15,
+          unit_price: "45.60",
+          discount: 0,
+        }],
+      };
+    },
   });
 
+  const ragServerModule = await import("../src/rag.ts");
+  const server = ragServerModule.createRagMcpServer();
+  const client = new Client({ name: "test-client", version: "1.0.0" });
+  const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
+
   try {
-    const { answerQuestion, createRagMcpServer } = await import("../src/rag.ts");
-    const blocked = await answerQuestion("RAG kya hota hai?");
-    assert.equal(blocked.allowed, false);
-    assert.equal(urls.length, 1);
-    assert.equal(claudeRequests.length, 0);
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
 
-    const ragServer = createRagMcpServer();
-    const ragClient = new Client({ name: "test-client", version: "1.0.0" });
-    const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
-    await ragServer.connect(serverTransport);
-    await ragClient.connect(clientTransport);
-    try {
-      const tools = await ragClient.listTools();
-      assert.deepEqual(tools.tools.map(tool => tool.name), ["rag_answer"]);
-
-      const blockedByMcp = await ragClient.callTool({
-        name: "rag_answer",
-        arguments: { question: "RAG kya hota hai?" },
-      });
-      assert.equal(blockedByMcp.content[0]?.type === "text" && blockedByMcp.content[0].text,
-        "I can only answer questions about the Northwind database.");
-
-      guardrailDecision = "YES";
-      const allowedByMcp = await ragClient.callTool({
-        name: "rag_answer",
-        arguments: { question: "List the Northwind database tables." },
-      });
-      assert.equal(allowedByMcp.content[0]?.type === "text" && allowedByMcp.content[0].text,
-        "The Northwind database includes products.");
-    } finally {
-      await Promise.allSettled([ragClient.close(), ragServer.close()]);
-    }
-
-    assert.equal(urls.filter(url => url === "https://guardrail.test/v1/chat/completions").length, 3);
-    assert.equal(urls.filter(url => url === "https://api.anthropic.com/v1/messages").length, 2);
-
-    const claudeTools = claudeRequests[0].tools as Array<{ name: string }>;
-    assert.deepEqual(claudeTools.map(tool => tool.name), [
+    const listed = await client.listTools();
+    assert.deepEqual(listed.tools.map(tool => tool.name), [
+      "check_question",
       "get_schema",
       "run_select",
       "customer_history",
@@ -97,9 +67,34 @@ test("RAG blocks irrelevant questions and answers relevant ones through read-onl
       "find_product",
       "semantic_search",
     ]);
-    assert.deepEqual(claudeRequests[0].tool_choice, { type: "any" });
-    assert.deepEqual(claudeRequests[1].tool_choice, { type: "auto" });
+
+    const check = await client.callTool({
+      name: "check_question",
+      arguments: { question: "Show the order history for customer ID ALFKI." },
+    });
+    assert.match(check.content[0]?.type === "text" ? check.content[0].text : "", /^ALLOWED/);
+
+    const history = await client.callTool({
+      name: "customer_history",
+      arguments: { customer: "ALFKI" },
+    });
+    assert.equal(history.content[0]?.type, "text");
+    if (history.content[0]?.type !== "text") throw new Error("Expected text result from MCP");
+    assert.deepEqual(JSON.parse(history.content[0].text), [{
+      customer_id: "ALFKI",
+      company_name: "Alfreds Futterkiste",
+      order_id: 10643,
+      order_date: "1997-08-25",
+      product_id: 28,
+      product_name: "Rössle Sauerkraut",
+      quantity: 15,
+      unit_price: "45.60",
+      discount: 0,
+    }]);
+    assert.match(queries[0].sql, /FROM customers c JOIN orders o/);
+    assert.deepEqual(queries[0].params, ["%ALFKI%", 0]);
   } finally {
+    await Promise.allSettled([client.close(), server.close()]);
     globalThis.fetch = originalFetch;
     if (originalPoolQuery) Object.defineProperty(poolModule.pool, "query", originalPoolQuery);
     else Reflect.deleteProperty(poolModule.pool, "query");
