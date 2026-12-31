@@ -20,12 +20,8 @@ const server = new McpServer(
       "or any other tool, and reply only with its refusal/failure message. " +
       "If it returns ALLOWED, answer only from Northwind tools, never from general knowledge or web search. " +
       "Use SQL tools for exact database facts and semantic_search for descriptive product matching. " +
-<<<<<<< HEAD
       "Use the product and category write tools for catalog changes; they update semantic embeddings automatically. " +
       "Customer updates are limited to address and phone; supplier, territory, and US state records can be added or updated." }
-=======
-      "Use the product and category write tools for catalog changes; they update semantic embeddings automatically." }
->>>>>>> ddd5c7faeb4e8929c75cb86ef2884e703dbf4c60
 );
 
 server.tool(
@@ -268,7 +264,6 @@ server.tool("update_category", "Update a Northwind category and re-index all pro
   });
 
 server.tool("create_customer", "Create a customer (5 letter ID)",
-<<<<<<< HEAD
   {
     customer_id: z.string().trim().length(5),
     company_name: z.string().trim().min(1).max(40),
@@ -302,12 +297,6 @@ server.tool("update_customer", "Update only a customer's address and/or phone.",
     );
     return reply(rows[0] ?? { error: "Customer not found" });
   });
-=======
-  { customer_id: z.string().length(5), company_name: z.string().max(40), phone: z.string().max(24) },
-  async ({ customer_id, company_name, phone }) => reply(await query(
-    "INSERT INTO customers (customer_id, company_name, phone) VALUES ($1,$2,$3) RETURNING customer_id, company_name, phone",
-    [customer_id.toUpperCase(), company_name, phone])));
->>>>>>> ddd5c7faeb4e8929c75cb86ef2884e703dbf4c60
 
 server.tool("create_supplier", "Create a supplier. Confirm with the user first.",
   {
@@ -352,7 +341,6 @@ server.tool("create_supplier", "Create a supplier. Confirm with the user first."
     }
   });
 
-<<<<<<< HEAD
 server.tool("update_supplier", "Update supplier details. Confirm with the user first.",
   {
     supplier_id: z.number().int().positive(),
@@ -394,8 +382,6 @@ server.tool("update_supplier", "Update supplier details. Confirm with the user f
     return reply(rows[0] ?? { error: "Supplier not found" });
   });
 
-=======
->>>>>>> ddd5c7faeb4e8929c75cb86ef2884e703dbf4c60
 server.tool("create_territory", "Create a sales territory. Confirm with the user first.",
   {
     territory_id: z.string().trim().min(1).max(20),
@@ -412,7 +398,6 @@ server.tool("create_territory", "Create a sales territory. Confirm with the user
     return reply(rows[0] ?? { error: "Region not found" });
   });
 
-<<<<<<< HEAD
 server.tool("update_territory", "Update a sales territory. Confirm with the user first.",
   {
     territory_id: z.string().trim().min(1).max(20),
@@ -477,8 +462,6 @@ server.tool("update_us_states", "Update a US state record. Confirm with the user
     return reply(rows[0] ?? { error: "US state not found" });
   });
 
-=======
->>>>>>> ddd5c7faeb4e8929c75cb86ef2884e703dbf4c60
 server.tool("update_order_discount", "Set a percentage discount on every line of an order. Confirm with the user first.",
   {
     order_id: z.number().int().positive(),
