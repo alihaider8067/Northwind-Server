@@ -29,7 +29,7 @@ const server = new McpServer(
 
 server.tool(
   "check_question",
-  "MANDATORY FIRST ACTION for EVERY user message: call this tool and wait for the result before answering or calling any other tool. Only requests to read or change Northwind business records are allowed. Technology, AI, computers, software, programming, science, engineering, industry trends, RAG, embeddings, MCP, this server, weather, and all other non-database topics must be BLOCKED, including mixed requests. After BLOCKED or CHECK FAILED, do not use any other tool and reply only with its refusal/failure message. If this tool has not been called for the current message, do not answer.",
+  "MANDATORY FIRST TOOL for EVERY user message: call this tool with the exact current user message and wait for its result before answering or calling any other tool, including web search. If client approval is requested, ask the user to approve this tool call and then wait for the tool result; the approval prompt itself is not a check result. Only requests to read or change Northwind business records are allowed. Technology, AI, computers, software, programming, science, engineering, industry trends, RAG, embeddings, MCP, this server, weather, and all other non-database topics must be BLOCKED, including mixed requests. After BLOCKED or CHECK FAILED, do not use any other tool and reply only with its refusal/failure message. If this tool is unavailable, approval is denied, or it has not been called for the current message, do not answer.",
   {
     question: z.string().describe("The user's current message"),
     history: z.array(z.string()).default([]).describe("Up to 3 earlier user messages"),
