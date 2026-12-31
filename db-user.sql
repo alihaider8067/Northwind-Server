@@ -1,0 +1,22 @@
+CREATE ROLE mcp_app LOGIN PASSWORD 'CHANGE_ME';
+GRANT USAGE ON SCHEMA public TO mcp_app;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO mcp_app;
+REVOKE ALL ON app_users FROM PUBLIC, mcp_app;
+GRANT INSERT ON customers, orders, order_details TO mcp_app;
+GRANT INSERT (product_id, product_name, supplier_id, category_id, quantity_per_unit,
+  unit_price, units_in_stock, units_on_order, reorder_level, discontinued)
+  ON TABLE products TO mcp_app;
+GRANT INSERT ON TABLE suppliers TO mcp_app;
+GRANT INSERT (territory_id, territory_description, region_id) ON TABLE territories TO mcp_app;
+GRANT UPDATE (phone) ON customers TO mcp_app;
+GRANT UPDATE (units_in_stock) ON products TO mcp_app;
+GRANT UPDATE (unit_price) ON TABLE products TO mcp_app;
+GRANT UPDATE (discount) ON TABLE order_details TO mcp_app;
+GRANT INSERT (employee_id, last_name, first_name, title, title_of_courtesy, birth_date,
+  hire_date, address, city, region, postal_code, country, home_phone, extension, notes,
+  reports_to, photo_path) ON TABLE employees TO mcp_app;
+GRANT UPDATE (last_name, first_name, title, title_of_courtesy, birth_date, hire_date,
+  address, city, region, postal_code, country, home_phone, extension, notes, reports_to, photo_path)
+  ON TABLE employees TO mcp_app;
+ALTER FUNCTION check_login(text, text) SECURITY DEFINER SET search_path = public, pg_temp;
+GRANT EXECUTE ON FUNCTION check_login(text, text) TO mcp_app;

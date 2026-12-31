@@ -1,0 +1,417 @@
+
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import pg from "pg";
+import { z } from "zod";
+import { isRelated } from "./check.js";
+
+export const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+pool.on("error", e => console.error(e.message));
+export const query = async (sql: string, params: unknown[] = []) => (await pool.query(sql, params)).rows;
+const reply = (data: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(data) }] });
+
+export function createServer() {
+const server = new McpServer(
+  { name: "northwind", version: "1.0.0" },
+  { instructions:
+      "MANDATORY CONTROL FLOW: Before every user message, call check_question. " +
+      "Never answer the user directly before this guardrail call completes. " +
+      "If check_question returns BLOCKED, reply exactly: I can only answer questions about the database. " +
+      "If it returns CHECK FAILED, do not answer the question or call a database tool; say the question could not be checked. " +
+      "If it returns ALLOWED, answer only with Northwind MCP tools and their returned data. " +
+      "Never use your own knowledge for an unrelated or unverified message. " +
+      "For 'all customers', 'all customer order details', or every customer's order history, " +
+      "use all_customer_order_details instead of asking the user for a customer ID." }
+);
+
+server.tool(
+  "check_question",
+  "MANDATORY first operation for every user message. Call before any response or database tool. Unrelated input must return BLOCKED; database input must return ALLOWED. Never infer ALLOWED from the question yourself.",
+  {
+    question: z.string().describe("The user's current message"),
+    history: z.array(z.string()).default([]).describe("Up to 3 earlier user messages"),
+  },
+  { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  async ({ question, history }) => {
+    let text = "BLOCKED. Reply only: I can only answer questions about the database.";
+    try {
+      if (await isRelated(question, history)) text = "ALLOWED. Answer using only the northwind tools.";
+    } catch (e) {
+      console.error((e as Error).message);
+      text = "CHECK FAILED. Do not answer. Say the question could not be checked.";
+    }
+    return { content: [{ type: "text" as const, text }] };
+  }
+);
+
+server.tool("get_schema", "List all database tables and columns", { readOnlyHint: true, destructiveHint: false, openWorldHint: false }, async () => reply(await query(
+  `SELECT table_name, string_agg(column_name, ', ' ORDER BY ordinal_position) AS columns
+   FROM information_schema.columns WHERE table_schema='public' AND table_name <> 'app_users'
+   GROUP BY table_name ORDER BY table_name`)));
+
+server.tool("run_select", "Read any database data with one SELECT query (max 200 rows, use offset for more)",
+  { sql: z.string(), offset: z.number().int().min(0).default(0) },
+  { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  async ({ sql, offset }) => {
+    const db = await pool.connect();
+    try {
+      await db.query("BEGIN READ ONLY");
+      await db.query("SET LOCAL statement_timeout = 5000");
+      // parameters force a single statement
+      const r = await db.query(`SELECT * FROM (${sql.trim().replace(/;$/, "")}\n) q LIMIT 200 OFFSET $1`, [offset]);
+      return reply(r.rows);
+    } catch (e) {
+      return reply({ error: (e as Error).message });
+    } finally {
+      await db.query("ROLLBACK");
+      db.release();
+    }
+  });
+
+server.tool("customer_history", "Order history by customer ID or company name (200 rows per call; if 200 come back, call again with a higher offset)",
+  { customer: z.string().min(1), offset: z.number().int().min(0).default(0) },
+  { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  async ({ customer, offset }) => reply(await query(
+    `SELECT c.customer_id, c.company_name, o.order_id, o.order_date::text AS order_date,
+       p.product_id, p.product_name, d.quantity, d.unit_price, d.discount
+     FROM customers c JOIN orders o USING (customer_id)
+     JOIN order_details d USING (order_id) JOIN products p USING (product_id)
+     WHERE c.customer_id ILIKE $1 OR c.company_name ILIKE $1
+     ORDER BY o.order_date DESC, o.order_id DESC, p.product_id LIMIT 200 OFFSET $2`, [`%${customer}%`, offset])));
+
+server.tool("all_customer_order_details", "All customers' order line details, up to 200 rows per call",
+  { offset: z.number().int().min(0).default(0) },
+  { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  async ({ offset }) => reply(await query(
+    `SELECT c.customer_id, c.company_name, o.order_id, o.order_date::text AS order_date,
+       p.product_id, p.product_name, d.quantity, d.unit_price, d.discount
+     FROM customers c JOIN orders o USING (customer_id)
+     JOIN order_details d USING (order_id) JOIN products p USING (product_id)
+     ORDER BY c.customer_id, o.order_date DESC, o.order_id DESC, p.product_id
+     LIMIT 200 OFFSET $1`, [offset])));
+
+server.tool("top_products", "Top 5 products by quantity sold", { readOnlyHint: true, destructiveHint: false, openWorldHint: false }, async () => reply(await query(
+  `SELECT p.product_name, SUM(d.quantity) AS total_sold FROM order_details d
+   JOIN products p USING (product_id) GROUP BY p.product_name ORDER BY total_sold DESC LIMIT 5`)));
+
+server.tool("find_product", "Find a product with price and stock", { name: z.string() },
+  { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  async ({ name }) => reply(await query(
+    "SELECT product_id, product_name, unit_price, units_in_stock, discontinued FROM products WHERE product_name ILIKE $1",
+    [`%${name}%`])));
+
+server.tool("create_product", "Create a new Northwind product. Confirm with the user first.",
+  {
+    product_name: z.string().trim().min(1).max(40),
+    supplier_id: z.number().int().positive().optional(),
+    category_id: z.number().int().positive().optional(),
+    quantity_per_unit: z.string().trim().max(20).optional(),
+    unit_price: z.number().nonnegative().optional(),
+    units_in_stock: z.number().int().nonnegative().optional(),
+    units_on_order: z.number().int().nonnegative().optional(),
+    reorder_level: z.number().int().nonnegative().optional(),
+  },
+  { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  async ({ product_name, supplier_id, category_id, quantity_per_unit, unit_price, units_in_stock, units_on_order, reorder_level }) => {
+    const db = await pool.connect();
+    try {
+      await db.query("BEGIN");
+      await db.query("SELECT pg_advisory_xact_lock(2)");
+      const { product_id } = (await db.query(
+        "SELECT COALESCE(MAX(product_id), 0) + 1 AS product_id FROM products",
+      )).rows[0];
+      const rows = (await db.query(
+        `INSERT INTO products
+           (product_id, product_name, supplier_id, category_id, quantity_per_unit,
+            unit_price, units_in_stock, units_on_order, reorder_level, discontinued)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,0)
+         RETURNING product_id, product_name, supplier_id, category_id, quantity_per_unit,
+                   unit_price, units_in_stock, units_on_order, reorder_level, discontinued`,
+        [product_id, product_name, supplier_id ?? null, category_id ?? null, quantity_per_unit ?? null,
+         unit_price ?? null, units_in_stock ?? null, units_on_order ?? null, reorder_level ?? null],
+      )).rows;
+      await db.query("COMMIT");
+      return reply(rows[0]);
+    } catch (e) {
+      await db.query("ROLLBACK");
+      return reply({ error: (e as Error).message });
+    } finally {
+      db.release();
+    }
+  });
+
+server.tool("create_customer", "Create a customer (5 letter ID)",
+  { customer_id: z.string().length(5), company_name: z.string().max(40), phone: z.string().max(24) },
+  { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  async ({ customer_id, company_name, phone }) => reply(await query(
+    "INSERT INTO customers (customer_id, company_name, phone) VALUES ($1,$2,$3) RETURNING customer_id, company_name, phone",
+    [customer_id.toUpperCase(), company_name, phone])));
+
+server.tool("create_supplier", "Create a supplier. Confirm with the user first.",
+  {
+    company_name: z.string().trim().min(1).max(40),
+    contact_name: z.string().max(30).optional(),
+    contact_title: z.string().max(30).optional(),
+    address: z.string().max(60).optional(),
+    city: z.string().max(15).optional(),
+    region: z.string().max(15).optional(),
+    postal_code: z.string().max(10).optional(),
+    country: z.string().max(15).optional(),
+    phone: z.string().max(24).optional(),
+    fax: z.string().max(24).optional(),
+    homepage: z.string().optional(),
+  },
+  { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  async ({ company_name, contact_name, contact_title, address, city, region, postal_code, country, phone, fax, homepage }) => {
+    const db = await pool.connect();
+    try {
+      await db.query("BEGIN");
+      await db.query("SELECT pg_advisory_xact_lock(3)");
+      const { supplier_id } = (await db.query(
+        "SELECT COALESCE(MAX(supplier_id), 0) + 1 AS supplier_id FROM suppliers",
+      )).rows[0];
+      const rows = (await db.query(
+        `INSERT INTO suppliers
+           (supplier_id, company_name, contact_name, contact_title, address, city, region,
+            postal_code, country, phone, fax, homepage)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+         RETURNING supplier_id, company_name, contact_name, contact_title, address, city,
+                   region, postal_code, country, phone, fax, homepage`,
+        [supplier_id, company_name, contact_name ?? null, contact_title ?? null, address ?? null,
+         city ?? null, region ?? null, postal_code ?? null, country ?? null, phone ?? null,
+         fax ?? null, homepage ?? null],
+      )).rows;
+      await db.query("COMMIT");
+      return reply(rows[0]);
+    } catch (e) {
+      await db.query("ROLLBACK");
+      return reply({ error: (e as Error).message });
+    } finally {
+      db.release();
+    }
+  });
+
+server.tool("create_territory", "Create a sales territory. Confirm with the user first.",
+  {
+    territory_id: z.string().trim().min(1).max(20),
+    territory_description: z.string().trim().min(1).max(60),
+    region_id: z.number().int().min(1).max(32767),
+  },
+  { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  async ({ territory_id, territory_description, region_id }) => {
+    const rows = await query(
+      `INSERT INTO territories (territory_id, territory_description, region_id)
+       SELECT $1, $2, region_id FROM region WHERE region_id=$3
+       RETURNING territory_id, territory_description, region_id`,
+      [territory_id, territory_description, region_id],
+    );
+    return reply(rows[0] ?? { error: "Region not found" });
+  });
+
+server.tool("update_order_discount", "Set a percentage discount on every line of an order. Confirm with the user first.",
+  {
+    order_id: z.number().int().positive(),
+    discount_percent: z.number().finite().min(0).max(100),
+  },
+  { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  async ({ order_id, discount_percent }) => {
+    const db = await pool.connect();
+    try {
+      await db.query("BEGIN");
+      const rows = (await db.query(
+        `UPDATE order_details
+         SET discount=$2
+         WHERE order_id=$1
+         RETURNING product_id, quantity, unit_price, discount`,
+        [order_id, discount_percent / 100],
+      )).rows;
+      if (rows.length === 0) {
+        await db.query("ROLLBACK");
+        return reply({ error: "Order not found or has no order lines" });
+      }
+
+      const subtotal = rows.reduce(
+        (sum, row) => sum + Number(row.unit_price) * Number(row.quantity),
+        0,
+      );
+      const total = rows.reduce(
+        (sum, row) => sum + Number(row.unit_price) * Number(row.quantity) * (1 - Number(row.discount)),
+        0,
+      );
+      await db.query("COMMIT");
+      return reply({
+        order_id,
+        discount_percent,
+        lines_updated: rows.length,
+        subtotal: Number(subtotal.toFixed(2)),
+        discount_amount: Number((subtotal - total).toFixed(2)),
+        total: Number(total.toFixed(2)),
+      });
+    } catch (e) {
+      await db.query("ROLLBACK");
+      return reply({ error: (e as Error).message });
+    } finally {
+      db.release();
+    }
+  });
+
+server.tool("update_customer_phone", "Update a customer's phone",
+  { customer_id: z.string(), phone: z.string().max(24) },
+  { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  async ({ customer_id, phone }) => {
+    const rows = await query(
+      "UPDATE customers SET phone=$2 WHERE customer_id=$1 RETURNING customer_id, company_name, phone",
+      [customer_id.toUpperCase(), phone]);
+    return reply(rows[0] ?? { error: "Customer not found" });
+  });
+
+server.tool("update_product_unit_price", "Update a product's unit price. Confirm with the user first.",
+  {
+    product_id: z.number().int().positive(),
+    unit_price: z.number().finite().nonnegative(),
+  },
+  { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  async ({ product_id, unit_price }) => {
+    const rows = await query(
+      "UPDATE products SET unit_price=$2 WHERE product_id=$1 RETURNING product_id, product_name, unit_price",
+      [product_id, unit_price]);
+    return reply(rows[0] ?? { error: "Product not found" });
+  });
+
+server.tool("create_employee", "Create an employee. Confirm with the user first.",
+  {
+    employee_id: z.number().int().positive(),
+    last_name: z.string().trim().min(1).max(20),
+    first_name: z.string().trim().min(1).max(10),
+    title: z.string().trim().max(30).optional(),
+    title_of_courtesy: z.string().trim().max(25).optional(),
+    birth_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    hire_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    address: z.string().trim().max(60).optional(),
+    city: z.string().trim().max(15).optional(),
+    region: z.string().trim().max(15).optional(),
+    postal_code: z.string().trim().max(10).optional(),
+    country: z.string().trim().max(15).optional(),
+    home_phone: z.string().trim().max(24).optional(),
+    extension: z.string().trim().max(4).optional(),
+    notes: z.string().optional(),
+    reports_to: z.number().int().positive().optional(),
+    photo_path: z.string().trim().max(255).optional(),
+  },
+  { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  async ({ employee_id, last_name, first_name, title, title_of_courtesy, birth_date, hire_date,
+    address, city, region, postal_code, country, home_phone, extension, notes, reports_to, photo_path }) => {
+    if (reports_to === employee_id) return reply({ error: "An employee cannot report to themselves" });
+    if (reports_to) {
+      const manager = await query("SELECT employee_id FROM employees WHERE employee_id=$1", [reports_to]);
+      if (manager.length === 0) return reply({ error: "Reporting manager not found" });
+    }
+    const rows = await query(
+      `INSERT INTO employees
+        (employee_id, last_name, first_name, title, title_of_courtesy, birth_date, hire_date,
+         address, city, region, postal_code, country, home_phone, extension, notes, reports_to, photo_path)
+       VALUES ($1,$2,$3,$4,$5,$6::date,$7::date,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+       RETURNING employee_id, last_name, first_name, title, title_of_courtesy, birth_date,
+                 hire_date, address, city, region, postal_code, country, home_phone,
+                 extension, notes, reports_to, photo_path`,
+      [employee_id, last_name, first_name, title ?? null, title_of_courtesy ?? null,
+       birth_date ?? null, hire_date ?? null, address ?? null, city ?? null, region ?? null,
+       postal_code ?? null, country ?? null, home_phone ?? null, extension ?? null,
+       notes ?? null, reports_to ?? null, photo_path ?? null],
+    );
+    return reply(rows[0]);
+  });
+
+server.tool("update_employee", "Update employee details. Confirm with the user first.",
+  {
+    employee_id: z.number().int().positive(),
+    last_name: z.string().trim().min(1).max(20).optional(),
+    first_name: z.string().trim().min(1).max(10).optional(),
+    title: z.string().trim().max(30).optional(),
+    title_of_courtesy: z.string().trim().max(25).optional(),
+    birth_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    hire_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    address: z.string().trim().max(60).optional(),
+    city: z.string().trim().max(15).optional(),
+    region: z.string().trim().max(15).optional(),
+    postal_code: z.string().trim().max(10).optional(),
+    country: z.string().trim().max(15).optional(),
+    home_phone: z.string().trim().max(24).optional(),
+    extension: z.string().trim().max(4).optional(),
+    notes: z.string().optional(),
+    reports_to: z.number().int().positive().optional(),
+    photo_path: z.string().trim().max(255).optional(),
+  },
+  { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  async (args) => {
+    if (args.reports_to === args.employee_id) return reply({ error: "An employee cannot report to themselves" });
+    if (args.reports_to) {
+      const manager = await query("SELECT employee_id FROM employees WHERE employee_id=$1", [args.reports_to]);
+      if (manager.length === 0) return reply({ error: "Reporting manager not found" });
+    }
+    const fields: { column: string; value: unknown }[] = [
+      { column: "last_name", value: args.last_name },
+      { column: "first_name", value: args.first_name },
+      { column: "title", value: args.title },
+      { column: "title_of_courtesy", value: args.title_of_courtesy },
+      { column: "birth_date", value: args.birth_date },
+      { column: "hire_date", value: args.hire_date },
+      { column: "address", value: args.address },
+      { column: "city", value: args.city },
+      { column: "region", value: args.region },
+      { column: "postal_code", value: args.postal_code },
+      { column: "country", value: args.country },
+      { column: "home_phone", value: args.home_phone },
+      { column: "extension", value: args.extension },
+      { column: "notes", value: args.notes },
+      { column: "reports_to", value: args.reports_to },
+      { column: "photo_path", value: args.photo_path },
+    ].filter(field => field.value !== undefined);
+
+    if (fields.length === 0) return reply({ error: "No employee fields provided" });
+
+    const setClause = fields.map((field, index) =>
+      `${field.column}=$${index + 2}${field.column === "birth_date" || field.column === "hire_date" ? "::date" : ""}`,
+    ).join(", ");
+    const values = fields.map(field => field.value);
+    const rows = await query(
+      `UPDATE employees SET ${setClause} WHERE employee_id=$1
+       RETURNING employee_id, last_name, first_name, title, title_of_courtesy, birth_date,
+                 hire_date, address, city, region, postal_code, country, home_phone,
+                 extension, notes, reports_to, photo_path`,
+      [args.employee_id, ...values],
+    );
+    return reply(rows[0] ?? { error: "Employee not found" });
+  });
+
+server.tool("create_order", "Create a one-product order and reduce stock. Confirm with the user first.",
+  { customer_id: z.string(), product_id: z.number().int(), quantity: z.number().int().positive() },
+  { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  async ({ customer_id, product_id, quantity }) => {
+    const db = await pool.connect();
+    try {
+      await db.query("BEGIN");
+      await db.query("SELECT pg_advisory_xact_lock(1)");
+      const p = (await db.query(
+        `UPDATE products SET units_in_stock = units_in_stock - $2
+         WHERE product_id=$1 AND discontinued=0 AND units_in_stock >= $2 RETURNING unit_price`,
+        [product_id, quantity])).rows[0];
+      if (!p) throw new Error("Not enough stock or product unavailable");
+      const { order_id } = (await db.query(
+        `INSERT INTO orders (order_id, customer_id, order_date)
+         SELECT COALESCE(MAX(order_id),0)+1, $1, current_date FROM orders RETURNING order_id`,
+        [customer_id.toUpperCase()])).rows[0];
+      await db.query(
+        "INSERT INTO order_details (order_id, product_id, unit_price, quantity, discount) VALUES ($1,$2,$3,$4,0)",
+        [order_id, product_id, p.unit_price, quantity]);
+      await db.query("COMMIT");
+      return reply({ order_id, total: Number((p.unit_price * quantity).toFixed(2)) });
+    } catch (e) {
+      await db.query("ROLLBACK");
+      return reply({ error: (e as Error).message });
+    } finally {
+      db.release();
+    }
+  });
+
+return server;
+}
