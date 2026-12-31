@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "build": "tsc",
+    "test": "tsx --test test/rag.test.ts",
     "index:catalog": "node dist/index-catalog.js",
     "start": "node dist/index.js"
   },

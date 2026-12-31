@@ -4,8 +4,8 @@ import { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from "@modelconte
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { provider, loginRouter } from "./auth.js";
-import { createServer } from "./tools.js";
 import { isRelated } from "./check.js";
+import { answerQuestion, ConfigurationError, createRagMcpServer, requestSchema } from "./rag.js";
 
 const port = Number(process.env.PORT) || 3000;
 const vercelUrl = process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL;
@@ -48,8 +48,28 @@ app.post("/guardrail/check", auth, express.json(), async (req, res) => {
   });
 });
 
+app.post("/rag/answer", auth, express.json({ limit: "32kb" }), async (req, res) => {
+  const parsed = requestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Provide a question and up to three short history messages." });
+    return;
+  }
+
+  try {
+    res.json(await answerQuestion(parsed.data.question, parsed.data.history));
+  } catch (error) {
+    console.error("RAG answer failed:", error);
+    const status = error instanceof ConfigurationError ? 503 : 502;
+    res.status(status).json({
+      error: status === 503
+        ? "The answer service is not configured."
+        : "The question could not be answered right now.",
+    });
+  }
+});
+
 app.post("/mcp", auth, express.json(), async (req, res) => {
-  const server = createServer();
+  const server = createRagMcpServer();
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
   res.on("close", () => { transport.close(); server.close(); });
   await server.connect(transport);
