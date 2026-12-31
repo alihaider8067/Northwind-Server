@@ -25,12 +25,16 @@ END
 $$;
 GRANT INSERT ON TABLE suppliers TO mcp_app;
 GRANT INSERT (territory_id, territory_description, region_id) ON TABLE territories TO mcp_app;
+<<<<<<< HEAD
 GRANT UPDATE (address, phone) ON customers TO mcp_app;
 GRANT UPDATE (company_name, contact_name, contact_title, address, city, region,
   postal_code, country, phone, fax, homepage) ON TABLE suppliers TO mcp_app;
 GRANT UPDATE (territory_description, region_id) ON TABLE territories TO mcp_app;
 GRANT INSERT (state_id, state_name, state_abbr, state_region) ON TABLE us_states TO mcp_app;
 GRANT UPDATE (state_name, state_abbr, state_region) ON TABLE us_states TO mcp_app;
+=======
+GRANT UPDATE (phone) ON customers TO mcp_app;
+>>>>>>> ddd5c7faeb4e8929c75cb86ef2884e703dbf4c60
 GRANT UPDATE (discount) ON TABLE order_details TO mcp_app;
 GRANT INSERT (employee_id, last_name, first_name, title, title_of_courtesy, birth_date,
   hire_date, address, city, region, postal_code, country, home_phone, extension, notes,
